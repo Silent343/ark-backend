@@ -37,7 +37,7 @@ export class Repository {
   async list(name, projectId) {
     const sql = projectId && !globalTables.has(name)
       ? `SELECT data FROM ${tableName(name)} WHERE project_id=$1 ORDER BY created_at,id`
-      : `SELECT data FROM ${tableName(name)} ORDER BY created_at,id`;
+      : `SELECT data FROM ${tableName(name)}${name === "projects" ? " WHERE deleted_at IS NULL" : ""} ORDER BY created_at,id`;
     const result = await this.db.query(sql, projectId && !globalTables.has(name) ? [projectId] : []);
     return result.rows.map((row) => row.data);
   }
@@ -45,8 +45,8 @@ export class Repository {
   async find(name, id, projectId, lock = false) {
     const scoped = projectId && !globalTables.has(name);
     const result = await this.db.query(
-      `SELECT data FROM ${tableName(name)} WHERE id=$1${scoped ? " AND project_id=$2" : ""}${lock ? " FOR UPDATE" : ""}`,
-      scoped ? [id, projectId] : [id],
+      `SELECT data FROM ${tableName(name)} WHERE id=$1${name === "projects" ? " AND deleted_at IS NULL" : scoped ? " AND project_id=$2" : ""}${lock ? " FOR UPDATE" : ""}`,
+      scoped && name !== "projects" ? [id, projectId] : [id],
     );
     return result.rows[0]?.data || null;
   }
@@ -62,6 +62,43 @@ export class Repository {
 
   async pruneExpiredSessions() {
     await this.db.query("DELETE FROM teluria.sessions WHERE expires_at < now()");
+  }
+
+  async projectMembership(projectId, userId) {
+    const result = await this.db.query(
+      `SELECT m.role FROM teluria.members m JOIN teluria.projects p ON p.id=m.project_id
+       WHERE p.id=$1 AND m.user_id=$2 AND p.deleted_at IS NULL`, [projectId, userId],
+    );
+    return result.rows[0]?.role ?? null;
+  }
+
+  async hasProjectId(projectId) {
+    const result = await this.db.query("SELECT 1 FROM teluria.projects WHERE id=$1", [projectId]);
+    return result.rows.length > 0;
+  }
+
+  async listFavoriteProjectIds(userId) {
+    const { rows } = await this.db.query(
+      "SELECT project_id FROM teluria.project_favorites WHERE user_id=$1", [userId],
+    );
+    return rows.map(({ project_id }) => project_id);
+  }
+
+  async setProjectFavorite(projectId, userId, favorite) {
+    await this.db.query(favorite
+      ? "INSERT INTO teluria.project_favorites(project_id,user_id) VALUES($1,$2) ON CONFLICT DO NOTHING"
+      : "DELETE FROM teluria.project_favorites WHERE project_id=$1 AND user_id=$2", [projectId, userId]);
+  }
+
+  async markProjectDeleted(projectId, userId, revision) {
+    const result = await this.db.query(
+      `UPDATE teluria.projects p SET deleted_at=now()
+       WHERE p.id=$1 AND p.deleted_at IS NULL AND p.updated_at=$2
+       AND EXISTS (SELECT 1 FROM teluria.members m WHERE m.project_id=p.id AND m.user_id=$3 AND m.role='owner')`,
+      [projectId, revision, userId],
+    );
+    if (!(result.rowCount ?? result.affectedRows)) fail(409, "The project changed. Reload and try again.");
+    await this.db.query("DELETE FROM teluria.project_favorites WHERE project_id=$1", [projectId]);
   }
 
   async lockInitialRegistration() {

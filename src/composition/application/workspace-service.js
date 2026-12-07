@@ -3,7 +3,7 @@ import { transaction } from "../../shared/infrastructure/postgres/repository.js"
 import { resourceDefinitions } from "../../modules/index.js";
 import { requireUser, projectRole } from "../../modules/identity-access/application/session-service.js";
 import { authorize } from "../../modules/identity-access/application/authorization.js";
-import { createProject, getProject, listProjects, requireProject, updateProject } from "../../modules/project-management/application/project-service.js";
+import { createProject, deleteProject, getProject, listProjects, requireProject, setProjectFavorite, updateProject } from "../../modules/project-management/application/project-service.js";
 import { handleResource } from "../../shared/application/resource-service.js";
 import { handleCollaboration, isCollaborationResource } from "./collaboration-service.js";
 
@@ -14,6 +14,14 @@ export async function handleWorkspace(pool, request, params) {
   return transaction(pool, async (repo) => {
     const user = await requireUser(repo, request);
     const role = projectId ? await projectRole(repo, projectId, user.id) : undefined;
+    if (projectId && (resource === "favorite" || (!resource && method === "DELETE"))) {
+      if (resource === "favorite" && (resourceId || method !== "PATCH"))
+        fail(405, "Method not allowed.");
+      if (!resource && role !== "owner") fail(403, "Only the project owner can delete it.");
+      const project = (await repo.find("projects", projectId, undefined, true)) || fail(404, "Project not found.");
+      if (resource === "favorite") return setProjectFavorite(repo, projectId, user, request.body);
+      return deleteProject(repo, project, request, user, role);
+    }
     if (role) authorize(role, resource || "projects", method);
     if (!resource) {
       if (method === "GET") return projectId

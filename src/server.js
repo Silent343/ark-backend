@@ -16,13 +16,13 @@ import { authorize } from "./modules/identity-access/application/authorization.j
 const writeMethods = new Set(["POST", "PATCH", "PUT", "DELETE"]);
 const bodyMethods = new Set(["POST", "PATCH", "PUT"]);
 
-async function parseBody(request) {
-  if (!bodyMethods.has(request.method)) return {};
+async function parseBody(request, confirmDeletion) {
+  if (!bodyMethods.has(request.method) && !confirmDeletion) return {};
   if (!/^application\/json(?:\s*;|$)/i.test(String(request.headers["content-type"] || "")))
     fail(415, "Content-Type must be application/json.");
   let size = 0;
   // Vector plans contain many small CAD entities; other resources keep their existing upload limit.
-  const limit = /^\/api\/v1\/projects\/[^/]+\/blueprints(?:\/[^/?]+)?(?:\?|$)/.test(request.url || "") ? 32 * 1024 * 1024 : 4_300_000;
+  const limit = confirmDeletion ? 4096 : /^\/api\/v1\/projects\/[^/]+\/blueprints(?:\/[^/?]+)?(?:\?|$)/.test(request.url || "") ? 32 * 1024 * 1024 : 4_300_000;
   const chunks = [];
   for await (const chunk of request) {
     size += chunk.length;
@@ -125,7 +125,7 @@ export function createServer(pool) {
     const route = parseRoute(url.pathname);
     if (!route) fail(404, "Resource not found.");
     checkOrigin(request);
-    request.body = await parseBody(request);
+    request.body = await parseBody(request, request.method === "DELETE" && route.kind === "workspace" && !!route.projectId && !route.resource);
     if (route.kind === "identity") {
       const result = await handleIdentity(
         (action) => transaction(pool, action), request, route.resource, route.token,

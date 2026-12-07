@@ -28,8 +28,7 @@ export async function requireUser(repo, request) {
 }
 
 export async function projectRole(repo, projectId, userId) {
-  const member = (await repo.list("members", projectId)).find((row) => row.user_id === userId);
-  return member?.role || fail(404, "Project not found.");
+  return (await repo.projectMembership(projectId, userId)) || fail(404, "Project not found.");
 }
 
 export async function createSession(repo, user, { persistent = false } = {}) {

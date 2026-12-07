@@ -22,6 +22,7 @@ export async function handleIdentity(withTransaction, request, resource, invitat
       if (!invite || invite.status !== "pending" || invite.expires_at <= new Date().toISOString())
         fail(404, "Invitation unavailable or expired.");
       const project = await repo.find("projects", invite.project_id);
+      if (!project) fail(404, "Invitation unavailable or expired.");
       if (method === "GET") return { data: { project_name: project.name, role: invite.role } };
       if (method !== "POST") fail(405, "Method not allowed.");
       const user = await requireUser(repo, request);
@@ -45,7 +46,8 @@ export async function handleIdentity(withTransaction, request, resource, invitat
       if (first) {
         if (!options.testMode && (!options.ownerEmail || email !== options.ownerEmail)) fail(403, "Initial owner email is not configured or does not match.");
       } else if (!options.testMode) {
-        const invited = (await repo.list("invitations")).some((row) => row.email === email && row.status === "pending" && row.expires_at > new Date().toISOString());
+        const pending = (await repo.list("invitations")).filter((row) => row.email === email && row.status === "pending" && row.expires_at > new Date().toISOString());
+        const invited = (await Promise.all(pending.map((row) => repo.find("projects", row.project_id)))).some(Boolean);
         if (!invited) fail(403, "Registration requires a project invitation.");
       }
       const consentedAt = new Date().toISOString();

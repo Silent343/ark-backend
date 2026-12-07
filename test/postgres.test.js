@@ -126,6 +126,53 @@ test("PostgreSQL relations and API workflow", async () => {
   await assert.rejects(() => database.query("INSERT INTO teluria.task_dependencies(id,project_id,predecessor_id,successor_id,created_at,updated_at,data) VALUES('bad',$1,'missing',$2,now(),now(),$3::jsonb)", [project.id, task.id, JSON.stringify({ id: "bad", project_id: project.id, predecessor_id: "missing", successor_id: task.id })]), /foreign key/i);
 });
 
+test("portfolio favorites are personal and only the owner can confirm project removal", async () => {
+  const register = (name, email) => api("/users", { method: "POST", body: {
+    name, email, password: "test-password-2026", terms_accepted: true, privacy_accepted: true,
+  } });
+  const owner = await register("Portfolio owner", "portfolio-owner@example.test");
+  const architect = await register("Portfolio architect", "portfolio-architect@example.test");
+  expectStatus(owner, 201);
+  expectStatus(architect, 201);
+  const cookie = owner.cookie;
+  const input = { name: "Café del Mar", location: "Lima", floors: 1, floor_height: 2.8, structure_type: "Concrete", soil_type: "Dense sand" };
+  const project = expectStatus(await api("/projects", { method: "POST", cookie, body: input }), 201);
+  const path = `/projects/${project.id}`;
+  const invite = expectStatus(await api(`${path}/invitations`, { method: "POST", cookie, body: { email: "portfolio-architect@example.test", role: "architect" } }), 201);
+  const token = new URL(invite.invitation_url).pathname.split("/").pop();
+  expectStatus(await api(`/invitations/${token}`, { method: "POST", cookie: architect.cookie, body: {} }), 200);
+  const pending = expectStatus(await api(`${path}/invitations`, { method: "POST", cookie, body: { email: "portfolio-pending@example.test", role: "client" } }), 201);
+  const pendingToken = new URL(pending.invitation_url).pathname.split("/").pop();
+  const list = async (session) => expectStatus(await api("/projects", { cookie: session }), 200);
+  const favorite = (session, value) => api(`${path}/favorite`, { method: "PATCH", cookie: session, body: { favorite: value } });
+  assert.equal((await list(cookie)).find(({ id }) => id === project.id).favorite, false);
+  expectStatus(await favorite(architect.cookie, "true"), 422);
+  expectStatus(await favorite(architect.cookie, true), 200);
+  expectStatus(await favorite(architect.cookie, true), 200);
+  assert.equal((await list(architect.cookie)).find(({ id }) => id === project.id).favorite, true);
+  assert.equal((await list(cookie)).find(({ id }) => id === project.id).favorite, false);
+  expectStatus(await favorite(architect.cookie, false), 200);
+  assert.equal((await list(architect.cookie)).find(({ id }) => id === project.id).favorite, false);
+
+  const remove = (session, confirmation, version = project.updated_at) => api(path, {
+    method: "DELETE", cookie: session, version, body: { confirmation },
+  });
+  expectStatus(await remove(architect.cookie, project.name), 403);
+  expectStatus(await remove(cookie, "Cafe del Mar"), 422);
+  expectStatus(await remove(cookie, project.name, "stale"), 409);
+  assert.equal(expectStatus(await api(path, { cookie }), 200).name, project.name);
+  expectStatus(await favorite(architect.cookie, true), 200);
+  expectStatus(await remove(cookie, project.name), 204);
+  assert.equal((await list(cookie)).some(({ id }) => id === project.id), false);
+  assert.equal((await list(architect.cookie)).some(({ id }) => id === project.id), false);
+  expectStatus(await api(path, { cookie }), 404);
+  expectStatus(await api(`${path}/tasks`, { cookie: architect.cookie }), 404);
+  expectStatus(await api(`/invitations/${pendingToken}`), 404);
+  expectStatus(await favorite(architect.cookie, true), 404);
+  const audit = await database.query("SELECT data FROM teluria.activities WHERE project_id=$1", [project.id]);
+  assert(audit.rows.some(({ data }) => data.resource === "projects" && data.action === "deleted"));
+});
+
 const existingSqlite = path.resolve(root, "../teluria-frontend/.data/ark.sqlite");
 test("existing SQLite source imports with its relationships and audit history", { skip: !existsSync(existingSqlite) }, async () => {
   const source = existingSqlite;
